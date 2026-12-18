@@ -1,4 +1,9 @@
 # vishcmd
+vishcmd checks a text file of shell commands before running them. It flags syntax errors and missing commands in red, and only runs everything once every line shows a green check. Works with any number of commands. One-step install for Linux, no dependencies beyond Bash.
+
+
+
+## How it works
 
 Run commands from a text file — safely.
 
@@ -63,4 +68,4 @@ Only run files you trust.
 
 ## License
 
-MIT
+[MIT](LICENSE)
