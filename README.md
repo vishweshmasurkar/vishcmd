@@ -9,7 +9,7 @@ If everything is fine it shows a green **[✔] Correct**, then runs the commands
 ## Install
 
 ```bash
-git clone https://github.com/YOUR-USERNAME/vishcmd.git
+git clone https://github.com/vishweshmasurkar/vishcmd.git
 cd vishcmd
 ./install.sh
 ```
