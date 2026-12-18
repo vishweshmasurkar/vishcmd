@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# vishcmd - check a text file of commands, then run them.
+
+VERSION="1.0.0"
+
+GREEN=$'\e[32m'; RED=$'\e[31m'; BOLD=$'\e[1m'; RESET=$'\e[0m'
+OK="${GREEN}[✔] Correct${RESET}"
+BAD="${RED}[✘] Error${RESET}"
+
+usage() {
+    cat <<USAGE
+vishcmd $VERSION - check a text file of commands, then run them
+
+Usage:
+  vishcmd FILE        Check FILE; if every line is OK, run the commands
+  vishcmd -h          Show this help
+  vishcmd -v          Show version
+
+File format:
+  One command per line. Blank lines and lines starting with # are ignored.
+USAGE
+}
+
+case "$1" in
+    -h|--help)    usage; exit 0 ;;
+    -v|--version) echo "vishcmd $VERSION"; exit 0 ;;
+    "")           usage; exit 1 ;;
+esac
+
+file="$1"
+
+if [[ ! -f "$file" || ! -r "$file" ]]; then
+    echo "$BAD  Cannot read file '$file'"
+    exit 1
+fi
+
+# ---------- STEP 1: check every line before running anything ----------
+echo "${BOLD}Checking '$file' ...${RESET}"
+echo
+
+errors=0
+lineno=0
+cmds=()
+
+while IFS= read -r line || [[ -n "$line" ]]; do
+    lineno=$((lineno + 1))
+
+    # trim leading whitespace; skip blank lines and comments
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "$trimmed" || "$trimmed" == \#* ]] && continue
+
+    # 1a) syntax check (unclosed quotes, bad pipes, etc.)
+    if ! synerr=$(bash -n <<<"$line" 2>&1); then
+        echo "$BAD  line $lineno: $trimmed"
+        echo "      ${RED}${synerr}${RESET}"
+        errors=$((errors + 1))
+        continue
+    fi
+
+    # 1b) check the program name exists (skip leading VAR=value words)
+    read -ra words <<<"$trimmed"
+    prog=""
+    for w in "${words[@]}"; do
+        [[ "$w" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] && continue
+        prog="$w"
+        break
+    done
+
+    if [[ -n "$prog" && "$prog" != *[\$\`\(\{]* ]] && ! command -v "$prog" >/dev/null 2>&1; then
+        echo "$BAD  line $lineno: $trimmed"
+        echo "      ${RED}command not found: $prog${RESET}"
+        errors=$((errors + 1))
+        continue
+    fi
+
+    echo "$OK  line $lineno: $trimmed"
+    cmds+=("$trimmed")
+done < "$file"
+
+echo
+
+if (( errors > 0 )); then
+    echo "$BAD  $errors problem(s) found. Nothing was run. Fix the file and try again."
+    exit 1
+fi
+
+if (( ${#cmds[@]} == 0 )); then
+    echo "$BAD  No commands found in '$file'."
+    exit 1
+fi
+
+echo "$OK  All ${#cmds[@]} command(s) look good. Running them now..."
+echo
+
+# ---------- STEP 2: run the commands ----------
+failed=0
+for cmd in "${cmds[@]}"; do
+    echo "${BOLD}\$ $cmd${RESET}"
+    bash -c "$cmd"
+    status=$?
+    if (( status == 0 )); then
+        echo "$OK"
+    else
+        echo "$BAD  (exit code $status)"
+        failed=$((failed + 1))
+    fi
+    echo
+done
+
+if (( failed > 0 )); then
+    echo "$BAD  $failed command(s) failed."
+    exit 1
+fi
+echo "$OK  Everything ran successfully."

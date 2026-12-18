@@ -1,0 +1,7 @@
+# Example commands file for vishcmd
+# Run it with:  vishcmd example.txt
+
+echo "Hello from vishcmd!"
+date
+uname -a
+ls | wc -l
