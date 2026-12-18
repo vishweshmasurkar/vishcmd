@@ -4,6 +4,14 @@
 NAME="vishcmd"
 removed=0
 
+# autorun jobs are systemd services; they are NOT removed automatically
+if command -v "$NAME" >/dev/null 2>&1 && ! "$NAME" autorun --list 2>/dev/null | grep -q "No autorun jobs"; then
+    echo "! You still have autorun jobs. Stop them first with:"
+    echo "      $NAME autorun --list"
+    echo "      $NAME autorun --stop FILE"
+    echo
+fi
+
 for dir in "$HOME/.local/bin" "/usr/local/bin"; do
     if [[ -f "$dir/$NAME" ]]; then
         if rm -f "$dir/$NAME" 2>/dev/null; then

@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # vishcmd - check a text file of commands, then run them.
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 
-GREEN=$'\e[32m'; RED=$'\e[31m'; BOLD=$'\e[1m'; RESET=$'\e[0m'
+# Colors only when printing to a terminal (keeps log files clean)
+if [[ -t 1 ]]; then
+    GREEN=$'\e[32m'; RED=$'\e[31m'; BOLD=$'\e[1m'; RESET=$'\e[0m'
+else
+    GREEN=""; RED=""; BOLD=""; RESET=""
+fi
 OK="${GREEN}[✔] Correct${RESET}"
 BAD="${RED}[✘] Error${RESET}"
 
@@ -12,103 +17,374 @@ usage() {
 vishcmd $VERSION - check a text file of commands, then run them
 
 Usage:
-  vishcmd FILE        Check FILE; if every line is OK, run the commands
-  vishcmd -h          Show this help
-  vishcmd -v          Show version
+  vishcmd FILE                             Check FILE; if every line is OK, run it
+  vishcmd autorun INTERVAL FILE            Run FILE now and every INTERVAL, in the
+                                           background, and again after every reboot
+  vishcmd autorun --list                   Show your autorun jobs
+  vishcmd autorun --stop FILE              Stop and remove the autorun job for FILE
+  vishcmd autorun --foreground INTERVAL FILE
+                                           Same schedule, but in this terminal only
+                                           (Ctrl+C stops it, no reboot survival)
+  vishcmd -h                               Show this help
+  vishcmd -v                               Show version
+
+Intervals (number + unit):
+  s = seconds    min = minutes    h = hours    d = days    m = months (30 days)
+  Examples: 30s   15min   1h   2d   1m
 
 File format:
   One command per line. Blank lines and lines starting with # are ignored.
 USAGE
 }
 
+# ---------- check a file, then run it ----------
+# returns 0 if everything passed, 1 otherwise
+run_file() {
+    local file="$1"
+    local errors=0 lineno=0 line trimmed synerr prog w
+    local -a cmds=() words=()
+
+    if [[ ! -f "$file" || ! -r "$file" ]]; then
+        echo "$BAD  Cannot read file '$file'"
+        return 1
+    fi
+
+    # STEP 1: check every line before running anything
+    echo "${BOLD}Checking '$file' ...${RESET}"
+    echo
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        lineno=$((lineno + 1))
+
+        # trim leading whitespace; skip blank lines and comments
+        trimmed="${line#"${line%%[![:space:]]*}"}"
+        [[ -z "$trimmed" || "$trimmed" == \#* ]] && continue
+
+        # syntax check (unclosed quotes, bad pipes, etc.)
+        if ! synerr=$(bash -n <<<"$line" 2>&1); then
+            echo "$BAD  line $lineno: $trimmed"
+            echo "      ${RED}${synerr}${RESET}"
+            errors=$((errors + 1))
+            continue
+        fi
+
+        # check the program name exists (skip leading VAR=value words)
+        read -ra words <<<"$trimmed"
+        prog=""
+        for w in "${words[@]}"; do
+            [[ "$w" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] && continue
+            prog="$w"
+            break
+        done
+
+        if [[ -n "$prog" && "$prog" != *[\$\`\(\{]* ]] && ! command -v "$prog" >/dev/null 2>&1; then
+            echo "$BAD  line $lineno: $trimmed"
+            echo "      ${RED}command not found: $prog${RESET}"
+            errors=$((errors + 1))
+            continue
+        fi
+
+        echo "$OK  line $lineno: $trimmed"
+        cmds+=("$trimmed")
+    done < "$file"
+
+    echo
+
+    if (( errors > 0 )); then
+        echo "$BAD  $errors problem(s) found. Nothing was run. Fix the file and try again."
+        return 1
+    fi
+
+    if (( ${#cmds[@]} == 0 )); then
+        echo "$BAD  No commands found in '$file'."
+        return 1
+    fi
+
+    echo "$OK  All ${#cmds[@]} command(s) look good. Running them now..."
+    echo
+
+    # STEP 2: run the commands
+    local cmd status failed=0
+    for cmd in "${cmds[@]}"; do
+        echo "${BOLD}\$ $cmd${RESET}"
+        bash -c "$cmd"
+        status=$?
+        if (( status == 0 )); then
+            echo "$OK"
+        else
+            echo "$BAD  (exit code $status)"
+            failed=$((failed + 1))
+        fi
+        echo
+    done
+
+    if (( failed > 0 )); then
+        echo "$BAD  $failed command(s) failed."
+        return 1
+    fi
+    echo "$OK  Everything ran successfully."
+    return 0
+}
+
+# ---------- turn "1h", "2d", "1m" ... into seconds ----------
+to_seconds() {
+    local n unit
+    [[ "$1" =~ ^([0-9]+)(s|min|h|d|m)$ ]] || return 1
+    n=$((10#${BASH_REMATCH[1]}))
+    unit="${BASH_REMATCH[2]}"
+    (( n > 0 )) || return 1
+    case "$unit" in
+        s)   echo $((n)) ;;
+        min) echo $((n * 60)) ;;
+        h)   echo $((n * 3600)) ;;
+        d)   echo $((n * 86400)) ;;
+        m)   echo $((n * 2592000)) ;;   # 30 days
+    esac
+}
+
+bad_interval() {
+    echo "$BAD  Invalid interval '$1'."
+    echo "      Use a number plus s, min, h, d or m  (examples: 30s, 15min, 1h, 2d, 1m)"
+}
+
+# ---------- autorun in this terminal: check + run now, then repeat ----------
+autorun_foreground() {
+    local interval="$1" file="$2" secs run=0
+
+    if [[ -z "$interval" || -z "$file" ]]; then
+        echo "Usage: vishcmd autorun --foreground INTERVAL FILE"
+        return 1
+    fi
+
+    if ! secs=$(to_seconds "$interval"); then
+        bad_interval "$interval"
+        return 1
+    fi
+
+    if [[ ! -f "$file" || ! -r "$file" ]]; then
+        echo "$BAD  Cannot read file '$file'"
+        return 1
+    fi
+
+    trap 'echo; echo "vishcmd autorun stopped."; exit 0' INT TERM
+
+    echo "${BOLD}vishcmd autorun:${RESET} '$file' every $interval. Press Ctrl+C to stop."
+    echo
+
+    while true; do
+        run=$((run + 1))
+        echo "${BOLD}===== Run #$run  $(date '+%Y-%m-%d %H:%M:%S') =====${RESET}"
+        run_file "$file"
+        echo
+        echo "Next run: $(date -d "+$secs seconds" '+%Y-%m-%d %H:%M:%S')"
+        echo
+        sleep "$secs"
+    done
+}
+
+# ======================================================================
+#  Persistent autorun (survives reboot) using systemd
+# ======================================================================
+
+# Sets: SCOPE, SYSCTL (array), UNIT_DIR, WANTED_BY, LOG_DIR
+setup_scope() {
+    if ! command -v systemctl >/dev/null 2>&1 || [[ ! -d /run/systemd/system ]]; then
+        echo "$BAD  systemd was not found, so jobs that survive a reboot are not available here."
+        echo "      You can still run in a terminal with:  vishcmd autorun --foreground INTERVAL FILE"
+        return 1
+    fi
+    if (( EUID == 0 )); then
+        SCOPE="system"
+        SYSCTL=(systemctl)
+        UNIT_DIR="/etc/systemd/system"
+        WANTED_BY="multi-user.target"
+        LOG_DIR="/var/log/vishcmd"
+    else
+        SCOPE="user"
+        SYSCTL=(systemctl --user)
+        UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+        WANTED_BY="default.target"
+        LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/vishcmd"
+    fi
+}
+
+# unique, readable unit name for a file path
+job_name() {
+    local base hash
+    base=$(basename "$1")
+    base="${base//[^A-Za-z0-9_.-]/_}"
+    base="${base:0:30}"
+    hash=$(printf '%s' "$1" | cksum | cut -d' ' -f1)
+    echo "vishcmd-${base}-${hash}"
+}
+
+# quote a value for a systemd unit file (ExecStart / Environment)
+uq() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//\%/%%}"
+    s="${s//\$/\$\$}"
+    printf '"%s"' "$s"
+}
+
+# escape % for unquoted unit-file values
+pct() { printf '%s' "${1//\%/%%}"; }
+
+autorun_install() {
+    local interval="$1" file="$2" abs name unit log vishbin
+    local exec_line env_line
+
+    if [[ -z "$interval" || -z "$file" ]]; then
+        echo "Usage: vishcmd autorun INTERVAL FILE    (example: vishcmd autorun 1h commands.txt)"
+        return 1
+    fi
+    to_seconds "$interval" >/dev/null || { bad_interval "$interval"; return 1; }
+    if [[ ! -f "$file" || ! -r "$file" ]]; then
+        echo "$BAD  Cannot read file '$file'"
+        return 1
+    fi
+    setup_scope || return 1
+
+    abs=$(readlink -f -- "$file")
+    vishbin=$(readlink -f -- "$0")
+    name=$(job_name "$abs")
+    unit="$name.service"
+    log="$LOG_DIR/$name.log"
+
+    mkdir -p "$UNIT_DIR" "$LOG_DIR" || { echo "$BAD  Could not create $UNIT_DIR or $LOG_DIR"; return 1; }
+
+    exec_line="$(uq "$vishbin") autorun --foreground $(uq "$interval") $(uq "$abs")"
+    env_line="$(uq "PATH=$PATH")"
+
+    cat > "$UNIT_DIR/$unit" <<UNIT
+# vishcmd-file=$abs
+# vishcmd-interval=$interval
+[Unit]
+Description=vishcmd autorun $interval $(pct "$abs")
+
+[Service]
+Type=simple
+WorkingDirectory=$(pct "$PWD")
+Environment=$env_line
+ExecStart=$exec_line
+Restart=on-failure
+RestartSec=30
+StandardOutput=append:$(pct "$log")
+StandardError=append:$(pct "$log")
+
+[Install]
+WantedBy=$WANTED_BY
+UNIT
+
+    local out
+    if ! out=$("${SYSCTL[@]}" daemon-reload 2>&1) \
+       || ! out=$("${SYSCTL[@]}" enable "$unit" 2>&1) \
+       || ! out=$("${SYSCTL[@]}" restart "$unit" 2>&1); then
+        echo "$BAD  systemd refused the job:"
+        echo "      ${RED}${out}${RESET}"
+        [[ "$SCOPE" == "user" ]] && echo "      (User jobs need a normal login session. Try from a desktop terminal or a normal SSH login.)"
+        rm -f "$UNIT_DIR/$unit"
+        return 1
+    fi
+
+    # user jobs only start at boot (before login) if "linger" is on
+    if [[ "$SCOPE" == "user" ]]; then
+        local me="${USER:-$(id -un)}"
+        if [[ "$(loginctl show-user "$me" -p Linger 2>/dev/null)" != "Linger=yes" ]]; then
+            if loginctl enable-linger "$me" 2>/dev/null; then
+                echo "✔ Enabled start-at-boot for user '$me' (linger)"
+            else
+                echo "! One more step so it starts at boot before you log in:"
+                echo "      sudo loginctl enable-linger $me"
+            fi
+        fi
+    fi
+
+    echo "$OK  Autorun job installed: every $interval  →  $abs"
+    echo "      Runs now, and again after every reboot (once at startup, then every $interval)."
+    echo "      Log:   tail -f $log"
+    echo "      List:  vishcmd autorun --list"
+    echo "      Stop:  vishcmd autorun --stop $(printf '%q' "$file")"
+}
+
+autorun_stop() {
+    local file="$1" abs name unit
+    if [[ -z "$file" ]]; then
+        echo "Usage: vishcmd autorun --stop FILE"
+        return 1
+    fi
+    setup_scope || return 1
+
+    abs=$(readlink -f -- "$file")
+    name=$(job_name "$abs")
+    unit="$name.service"
+
+    if [[ ! -f "$UNIT_DIR/$unit" ]]; then
+        echo "$BAD  No autorun job found for '$file'. See:  vishcmd autorun --list"
+        return 1
+    fi
+
+    "${SYSCTL[@]}" disable --now "$unit" >/dev/null 2>&1
+    rm -f "$UNIT_DIR/$unit"
+    "${SYSCTL[@]}" daemon-reload >/dev/null 2>&1
+    echo "$OK  Stopped and removed the autorun job for $abs"
+    echo "      (Its log is still at $LOG_DIR/$name.log)"
+}
+
+autorun_list() {
+    setup_scope || return 1
+    local f name interval file state found=0
+    shopt -s nullglob
+    for f in "$UNIT_DIR"/vishcmd-*.service; do
+        name=$(basename "$f")
+        interval=$(sed -n 's/^# vishcmd-interval=//p' "$f")
+        file=$(sed -n 's/^# vishcmd-file=//p' "$f")
+        state=$("${SYSCTL[@]}" is-active "$name" 2>/dev/null)
+        if (( found == 0 )); then
+            printf '%-10s %-9s %s\n' "STATE" "EVERY" "FILE"
+        fi
+        printf '%-10s %-9s %s\n' "${state:-unknown}" "$interval" "$file"
+        found=1
+    done
+    (( found )) || echo "No autorun jobs."
+}
+
+# ---------- autorun command-line handling ----------
+autorun_cmd() {
+    local mode="install" foreground=0 a
+    local -a pos=()
+
+    for a in "$@"; do
+        case "$a" in
+            -f|--foreground) foreground=1 ;;
+            --list)          mode="list" ;;
+            --stop)          mode="stop" ;;
+            -*)              echo "$BAD  Unknown option '$a'. See: vishcmd -h"; return 1 ;;
+            *)               pos+=("$a") ;;
+        esac
+    done
+
+    case "$mode" in
+        list) autorun_list ;;
+        stop) autorun_stop "${pos[0]}" ;;
+        *)
+            if (( foreground )); then
+                autorun_foreground "${pos[0]}" "${pos[1]}"
+            else
+                autorun_install "${pos[0]}" "${pos[1]}"
+            fi
+            ;;
+    esac
+}
+
+# ---------- main ----------
 case "$1" in
     -h|--help)    usage; exit 0 ;;
     -v|--version) echo "vishcmd $VERSION"; exit 0 ;;
     "")           usage; exit 1 ;;
+    autorun)      shift; autorun_cmd "$@"; exit $? ;;
 esac
 
-file="$1"
-
-if [[ ! -f "$file" || ! -r "$file" ]]; then
-    echo "$BAD  Cannot read file '$file'"
-    exit 1
-fi
-
-# ---------- STEP 1: check every line before running anything ----------
-echo "${BOLD}Checking '$file' ...${RESET}"
-echo
-
-errors=0
-lineno=0
-cmds=()
-
-while IFS= read -r line || [[ -n "$line" ]]; do
-    lineno=$((lineno + 1))
-
-    # trim leading whitespace; skip blank lines and comments
-    trimmed="${line#"${line%%[![:space:]]*}"}"
-    [[ -z "$trimmed" || "$trimmed" == \#* ]] && continue
-
-    # 1a) syntax check (unclosed quotes, bad pipes, etc.)
-    if ! synerr=$(bash -n <<<"$line" 2>&1); then
-        echo "$BAD  line $lineno: $trimmed"
-        echo "      ${RED}${synerr}${RESET}"
-        errors=$((errors + 1))
-        continue
-    fi
-
-    # 1b) check the program name exists (skip leading VAR=value words)
-    read -ra words <<<"$trimmed"
-    prog=""
-    for w in "${words[@]}"; do
-        [[ "$w" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] && continue
-        prog="$w"
-        break
-    done
-
-    if [[ -n "$prog" && "$prog" != *[\$\`\(\{]* ]] && ! command -v "$prog" >/dev/null 2>&1; then
-        echo "$BAD  line $lineno: $trimmed"
-        echo "      ${RED}command not found: $prog${RESET}"
-        errors=$((errors + 1))
-        continue
-    fi
-
-    echo "$OK  line $lineno: $trimmed"
-    cmds+=("$trimmed")
-done < "$file"
-
-echo
-
-if (( errors > 0 )); then
-    echo "$BAD  $errors problem(s) found. Nothing was run. Fix the file and try again."
-    exit 1
-fi
-
-if (( ${#cmds[@]} == 0 )); then
-    echo "$BAD  No commands found in '$file'."
-    exit 1
-fi
-
-echo "$OK  All ${#cmds[@]} command(s) look good. Running them now..."
-echo
-
-# ---------- STEP 2: run the commands ----------
-failed=0
-for cmd in "${cmds[@]}"; do
-    echo "${BOLD}\$ $cmd${RESET}"
-    bash -c "$cmd"
-    status=$?
-    if (( status == 0 )); then
-        echo "$OK"
-    else
-        echo "$BAD  (exit code $status)"
-        failed=$((failed + 1))
-    fi
-    echo
-done
-
-if (( failed > 0 )); then
-    echo "$BAD  $failed command(s) failed."
-    exit 1
-fi
-echo "$OK  Everything ran successfully."
+run_file "$1"
+exit $?
