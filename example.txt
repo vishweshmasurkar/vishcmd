@@ -5,3 +5,6 @@ echo "Hello from vishcmd!"
 date
 uname -a
 ls | wc -l
+
+# Keep a git repo up to date (remove the # to try it):
+# getsyc https://github.com/vishweshmasurkar/vishcmd dir ~/Downloads/vishcmd

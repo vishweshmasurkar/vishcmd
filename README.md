@@ -41,71 +41,165 @@ vishcmd example.txt
 
 - Shell syntax (unclosed quotes, broken pipes, etc.)
 - That the command actually exists on your system
+- For `getsyc` lines: the URL, the folder, and that `git` is installed (see below)
+- Whether a line **needs sudo** (see below)
+
+### Does it need sudo?
+
+vishcmd tells you when something probably needs sudo, so you aren't left guessing:
+
+- **Commands in your file.** Lines that usually need root (`apt`, `dnf`, `mount`, `systemctl restart`, `useradd`, …) get a yellow
+  `[!] … usually needs sudo` note when you are not running with sudo. It is only a note, and the file still runs.
+- **After a failure.** If a command fails and it looks permission-related (a root-only program, or a path like `/etc`),
+  vishcmd adds `[!] This command failed and may need sudo. Try: sudo vishcmd FILE`. Ordinary failures get no hint.
+- **vishcmd's own actions.** A `getsyc` folder you can't write to is a red error that says so (and nothing runs).
+  Setting up or removing jobs in protected places, the one-time `loginctl enable-linger` step, and removing a job
+  that was set up with `sudo` all tell you to use `sudo`.
+- Running with `sudo` turns all of these notes off.
+
+## getsyc — keep a git repo up to date
+
+Put a `getsyc` line in your commands file:
+
+```
+getsyc https://github.com/vishweshmasurkar/vishcmd dir ~/Downloads/vishcmd
+```
+
+- Folder doesn't exist yet → the repo is **cloned** into it.
+- Folder already holds that repo → it is **updated** (`git pull --ff-only`).
+- Folder already has **your own files but no repo** (for example `~/Documents`) → the repo is **added into it** and **all your files are kept**.
+  If one of your files would be overwritten by a file from the repo, nothing is changed and you get a red error.
+  `git status` in such a folder hides your other files, so it stays readable.
+- Folder already holds a **different repo** → this repo goes into a **subfolder named after it**, so you can keep many repos in one place:
+
+  ```
+  getsyc https://github.com/vishweshmasurkar/apple-bcm-firmware dir ~/Documents
+  getsyc https://github.com/bartobri/no-more-secrets            dir ~/Documents   # ends up in ~/Documents/no-more-secrets
+  ```
+- Your local changes are **never overwritten**. If an update can't be applied cleanly, you get a red error instead.
+- With `sudo`, git runs as the **owner of the folder**, so files in your home folder don't end up owned by root.
+- Checked before anything runs: valid URL, `git` installed, the folder is not a file and not `/`, and you can write to it (or you use `sudo`).
+- `getsync` works as an alias. `~` means your home folder, and a path with spaces can be put in quotes.
+- Accepted URLs: `https://`, `http://`, `ssh://`, `git://`, `file://`, and `git@host:user/repo`.
 
 ## Autorun
 
-Run a file now, then again on a schedule — and keep doing it after reboots:
+Run a file on a schedule, once after a while, at login, or in a new terminal window — or combine them.
+
+| Word | Meaning |
+|---|---|
+| `i INTERVAL` | **i**nterval: run **every** INTERVAL |
+| `af INTERVAL` | run once, **af**ter INTERVAL |
+| `in` | run at every log**in** |
+| `t` | open a new **t**erminal window and run the file in it |
+
+| Command | What happens |
+|---|---|
+| `vishcmd autorun i 1h commands.txt` | Runs now, then **every hour**, in the background. Starts again after every reboot. |
+| `vishcmd autorun af 1h commands.txt` | Runs **once, after 1 hour**. Then the job removes itself. |
+| `vishcmd autorun in commands.txt` | Runs at every login. |
+| `vishcmd autorun t commands.txt` | Opens a new terminal window and runs the file in it, once. |
+| `vishcmd autorun in t commands.txt` | At every login, opens a new terminal window and runs the file. |
+| `vishcmd autorun i 1h t commands.txt` | Every hour, opens a new terminal window and runs the file. |
+| `vishcmd autorun af 1h t commands.txt` | After 1 hour, opens a new terminal window and runs the file, once. |
+
+A bare interval like `vishcmd autorun 1h commands.txt` is not accepted: say `i 1h` (every) or `af 1h` (once, after).
+
+Intervals:
+
+| Unit  | Meaning          | Example |
+|-------|------------------|---------|
+| `s`   | seconds          | `30s`   |
+| `min` | minutes          | `15min` |
+| `h`   | hours            | `1h`    |
+| `d`   | days             | `2d`    |
+| `m`   | months (30 days) | `1m`    |
+
+### `af` — run once, after a while
+
+- The due time is fixed when you set it up (now + the interval) and **survives reboots**.
+- If the computer is **off or restarted when it was due**, the job runs **as soon as the computer is back on**.
+  If it restarts earlier, it keeps waiting for the time that is left (not a fresh hour).
+- With `t`, if no desktop is running yet at that moment, it waits for one (the job is not used up).
+- After it has run, the job removes itself. `af` can't be combined with `i` or `in`.
+
+### `in` — run at login
+
+- Works for **desktop logins** and for **SSH / console logins**.
+- Runs **once per login session**, even if the desktop and your shell both trigger it.
+- Run it normally and it is set up for **you**. Run it with `sudo` and it is set up for **every user on the machine**:
+
+  ```bash
+  sudo vishcmd autorun in commands.txt
+  ```
+
+  For a machine-wide job, keep the file somewhere every user can read (for example `/opt`).
+- `sudo -i` / `sudo -s` shells are not treated as logins.
+- `in` runs once per login, so it can't be combined with `i` or `af`.
+
+### `t` — terminal window
+
+- Opens a **new terminal window**, runs the file, and keeps the window open until you press Enter.
+- With `i`, a **new window opens for every run**.
+- Needs a desktop session. With `in t`, the window is opened by your **desktop's autostart**, so SSH/console logins
+  (which have no desktop) skip it quietly and note that in the log. If the terminal app fails to open a window,
+  vishcmd tries 3 times and logs the error.
+- Finds your terminal app automatically: `$TERMINAL` first, then GNOME Terminal, Ptyxis, Konsole, Xfce Terminal,
+  MATE Terminal, kitty, Alacritty, foot, WezTerm, Terminator, LXTerminal, xterm.
+- With `sudo`, `t` on its own still opens the window as **you**, not as root. `i … t` and `af … t` can't be used with `sudo`,
+  because windows belong to a desktop user.
+
+### Manage your jobs
 
 ```bash
-vishcmd autorun 1h commands.txt
+vishcmd autorun --list              # all your autorun jobs
+vishcmd autorun --stop commands.txt # remove the job(s) for that file
 ```
 
-| Unit  | Meaning            | Example |
-|-------|--------------------|---------|
-| `s`   | seconds            | `30s`   |
-| `min` | minutes            | `15min` |
-| `h`   | hours              | `1h`    |
-| `d`   | days               | `2d`    |
-| `m`   | months (30 days)   | `1m`    |
+`--list` and `--stop` work on the jobs of whoever runs them. Jobs made with `sudo` are machine-wide:
+a normal `--list` points you to them, and `sudo vishcmd autorun --list` shows them.
 
-- It runs **immediately**, then repeats every interval, in the **background**.
-- It **starts again after every reboot** (once at startup, then every interval).
-- The file is **re-checked on every run**, so you can edit it any time.
-- If a check fails, nothing runs that round and it tries again next interval.
-- Output goes to a log file (the path is printed when you set it up).
+If a login job doesn't seem to run, look at its log (the path is printed when you set it up, usually
+`~/.local/state/vishcmd/…-login.log`). Every login attempt writes a line saying where it came from and why it ran or was skipped.
 
-Manage your jobs:
+Want it only in the current terminal (no background, no reboot survival)?
 
 ```bash
-vishcmd autorun --list              # see all jobs and whether they are active
-vishcmd autorun --stop commands.txt # stop and remove a job
+vishcmd autorun --foreground i 1h commands.txt     # repeat; Ctrl+C to stop
+vishcmd autorun --foreground af 1h commands.txt    # wait, run once, done
+vishcmd autorun --foreground i 1h t commands.txt   # a new window each run
 ```
 
-Just want it in the current terminal (no background, no reboot survival)?
+### How it works
 
-```bash
-vishcmd autorun --foreground 1h commands.txt   # Ctrl+C to stop
-```
-
-### How the reboot part works
-
-Autorun uses **systemd**, which almost every modern Linux (Ubuntu, Debian, Fedora, Arch, Mint…) has.
-
-- Run normally, it makes a *user* job in `~/.config/systemd/user/` and turns on
-  "linger" so it can start at boot even before you log in.
-  If it cannot turn linger on by itself it tells you to run
-  `sudo loginctl enable-linger $USER`.
-- Run with `sudo`, it makes a *system* job in `/etc/systemd/system/` and your commands run as root.
-- No systemd (some containers, WSL without systemd)? Use `--foreground` instead.
-
-Logs: `~/.local/state/vishcmd/` (user jobs) or `/var/log/vishcmd/` (sudo jobs).
-They are not rotated, so delete them now and then if your commands print a lot.
+- **`i` and `af` jobs** use **systemd**, which almost every modern Linux has. A normal user gets a *user* job
+  (and "linger" is switched on so it can start at boot before login; if that needs admin rights, vishcmd tells you the one
+  command to run). With `sudo` it becomes a system job and your commands run as root. No systemd? Use `--foreground`.
+- **Login jobs** (`in`) don't need systemd. They use two standard hooks: an
+  [XDG autostart](https://specifications.freedesktop.org/autostart-spec/latest/) entry (desktop logins) and a login-shell
+  profile hook (SSH / console). vishcmd makes sure the job runs only once per session.
+- The file is **re-checked before every run**, so you can edit it any time. If a check fails, nothing runs that round.
+- Output of background jobs goes to a log file (the path is printed when you set the job up):
+  `~/.local/state/vishcmd/` for user jobs, `/var/log/vishcmd/` for `sudo` jobs. Logs are not rotated.
 
 ## Options
 
-| Command                                  | What it does                              |
-|------------------------------------------|-------------------------------------------|
-| `vishcmd FILE`                           | Check, then run                           |
-| `vishcmd autorun INTERVAL FILE`          | Check, run, repeat, survive reboots       |
-| `vishcmd autorun --list`                 | List autorun jobs                         |
-| `vishcmd autorun --stop FILE`            | Remove an autorun job                     |
-| `vishcmd autorun --foreground INTERVAL FILE` | Repeat in this terminal only          |
-| `vishcmd -h`                             | Show help                                 |
-| `vishcmd -v`                             | Show version                              |
+| Command                                          | What it does                                |
+|--------------------------------------------------|---------------------------------------------|
+| `vishcmd FILE`                                   | Check, then run                             |
+| `vishcmd autorun i INTERVAL [t] FILE`            | Check, run, repeat, survive reboots         |
+| `vishcmd autorun af INTERVAL [t] FILE`           | Run once, after INTERVAL (survives reboots) |
+| `vishcmd autorun in [t] FILE`                    | Run at every login                          |
+| `vishcmd autorun t FILE`                         | Run once in a new terminal window           |
+| `vishcmd autorun --list`                         | List autorun jobs                           |
+| `vishcmd autorun --stop FILE`                    | Remove the job(s) for a file                |
+| `vishcmd autorun --foreground i\|af INTERVAL [t] FILE` | Same, in this terminal only          |
+| `vishcmd -h`                                     | Show help                                   |
+| `vishcmd -v`                                     | Show version                                |
 
 ## Uninstall
 
-Stop your autorun jobs first (`vishcmd autorun --list`, then `--stop FILE`), then:
+Stop your autorun jobs first (`vishcmd autorun --list`, then `--stop FILE`; use `sudo` for jobs made with `sudo`), then:
 
 ```bash
 ./uninstall.sh        # or: sudo ./uninstall.sh
@@ -116,7 +210,37 @@ Stop your autorun jobs first (`vishcmd autorun --list`, then `--stop FILE`), the
 `vishcmd` runs whatever is in your file with your permissions.
 Only run files you trust.
 
+## Credits
+
+vishcmd is a small Bash script that stands on the shoulders of these projects.
+Thank you to everyone who builds and maintains them.
+
+**What vishcmd is built with**
+
+- [GNU Bash](https://www.gnu.org/software/bash/) — the shell vishcmd is written in
+- [GNU Coreutils](https://www.gnu.org/software/coreutils/) — `date`, `sleep`, `readlink`, `cksum`, `install` and friends
+- [GNU sed](https://www.gnu.org/software/sed/) and [GNU grep](https://www.gnu.org/software/grep/) — text handling
+- [systemd](https://systemd.io/) — repeating jobs that survive a reboot (`systemctl`, `loginctl`)
+- [Git](https://git-scm.com/) — powers `getsyc`
+- [freedesktop.org XDG Autostart](https://specifications.freedesktop.org/autostart-spec/latest/) — run at desktop login
+
+**Terminal apps that `t` can open** (none are bundled; vishcmd uses whichever you have)
+
+[GNOME Terminal](https://wiki.gnome.org/Apps/Terminal) ·
+[Ptyxis](https://gitlab.gnome.org/chergert/ptyxis) ·
+[Konsole](https://konsole.kde.org/) ·
+[Xfce Terminal](https://docs.xfce.org/apps/xfce4-terminal/start) ·
+[MATE Terminal](https://github.com/mate-desktop/mate-terminal) ·
+[kitty](https://sw.kovidgoyal.net/kitty/) ·
+[Alacritty](https://alacritty.org/) ·
+[foot](https://codeberg.org/dnkl/foot) ·
+[WezTerm](https://wezfurlong.org/wezterm/) ·
+[Terminator](https://gnome-terminator.org/) ·
+[LXTerminal](https://github.com/lxde/lxterminal) ·
+[xterm](https://invisible-island.net/xterm/)
+
 ## License
 
 [MIT](LICENSE)
 
+MIT is one of the most permissive open-source licenses. Use vishcmd for anything you like, personal or commercial. Copy it, change it, share it. Just keep the copyright notice.

@@ -9,6 +9,7 @@ if command -v "$NAME" >/dev/null 2>&1 && ! "$NAME" autorun --list 2>/dev/null | 
     echo "! You still have autorun jobs. Stop them first with:"
     echo "      $NAME autorun --list"
     echo "      $NAME autorun --stop FILE"
+    echo "      (jobs you set up with sudo: use sudo for both commands)"
     echo
 fi
 
