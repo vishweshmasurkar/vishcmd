@@ -1,3 +1,6 @@
+<img width="100" height="100" alt="windows-terminal" src="https://github.com/user-attachments/assets/3f040642-cf0c-4283-87d9-c3502b669b14" />
+
+
 # vishcmd
 
 Run commands from a text file — safely.
