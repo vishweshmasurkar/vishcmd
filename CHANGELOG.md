@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.3.0
+- New: `vishcmd kpalive PROGRAM [ARGS]` keeps a program running after a reboot, after sleep, and whenever it quits,
+  crashes or is killed (a systemd user job that never gives up). Desktop programs start at desktop login, background
+  programs at boot. A closed window is restarted minimized (X11 + xdotool). It waits if you already started the program yourself.
+  Also `kpalive --list` and `kpalive --stop PROGRAM`. If the program isn't installed, it prints the install command for your distro.
+- New: `install.sh` checks every dependency first and installs what is missing (apt, dnf, yum, pacman, zypper, apk, xbps, emerge,
+  eopkg); for rpm-ostree, NixOS and unknown systems it prints exact instructions. Options `--yes` and `--no-deps`.
+  The installer is now plain POSIX sh, so it runs where Bash isn't installed yet.
+- New: `vishcmd -v` also shows the copyright and the project link.
+- Fix: files with Windows line endings (CR+LF) no longer fail with "command not found".
+- Fix: the real command behind `sudo`, `nohup`, `env`, `time` ... is checked too (and `sudo` can reach /usr/sbin).
+- Fix: a lone `cd` / `export` line now gets a note, because every line runs on its own.
+- Fix: absurdly large intervals are rejected instead of overflowing; unknown options (`vishcmd --bogus`) are errors and `--` is understood.
+- Fix: log files are trimmed to the last 2000 lines once they pass 1 MB.
+- Fix: "git/terminal not installed" messages now name the install command for your distro.
+- The installer warns when another copy of vishcmd earlier in PATH would hide the new one, and handles fish and zsh.
 ## 1.2.0
 - New: `vishcmd autorun in FILE` runs a file at every login (desktop and SSH/console logins).
   With `sudo` it is set up for every user on the machine. Runs once per login session.

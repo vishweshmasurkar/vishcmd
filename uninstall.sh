@@ -4,13 +4,19 @@
 NAME="vishcmd"
 removed=0
 
-# autorun jobs are systemd services; they are NOT removed automatically
-if command -v "$NAME" >/dev/null 2>&1 && ! "$NAME" autorun --list 2>/dev/null | grep -q "No autorun jobs"; then
-    echo "! You still have autorun jobs. Stop them first with:"
-    echo "      $NAME autorun --list"
-    echo "      $NAME autorun --stop FILE"
-    echo "      (jobs you set up with sudo: use sudo for both commands)"
-    echo
+# autorun and keep-alive jobs are systemd / desktop entries; they are NOT removed automatically
+if command -v "$NAME" >/dev/null 2>&1; then
+    left=0
+    # a job table starts with a STATE header; anything else (no jobs, no systemd, ...) means nothing to stop
+    "$NAME" autorun --list 2>/dev/null | grep -q "^STATE" && left=1
+    "$NAME" kpalive --list 2>/dev/null | grep -q "^STATE" && left=1
+    if [[ $left -eq 1 ]]; then
+        echo "! You still have autorun or keep-alive jobs. Stop them first with:"
+        echo "      $NAME autorun --list     then   $NAME autorun --stop FILE"
+        echo "      $NAME kpalive --list     then   $NAME kpalive --stop PROGRAM"
+        echo "      (jobs you set up with sudo: use sudo for the autorun commands)"
+        echo
+    fi
 fi
 
 for dir in "$HOME/.local/bin" "/usr/local/bin"; do

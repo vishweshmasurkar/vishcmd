@@ -22,10 +22,51 @@ cd vishcmd
 
 If needed, the installer adds the folder to your `PATH`. Restart your terminal afterwards.
 
+### What the installer checks first
+
+Before installing, `install.sh` looks for everything vishcmd needs and **installs what is missing**
+(it asks `[Y/n]` first; use `./install.sh --yes` to skip the question, or `--no-deps` to skip the check).
+
+| Tool | Needed for |
+|---|---|
+| Bash 4+, GNU coreutils, GNU sed, GNU grep | **required** — vishcmd itself (on Alpine the BusyBox versions are replaced by the GNU ones) |
+| `git` | `getsyc` lines |
+| `runuser` (util-linux) | `getsyc` under `sudo` |
+| `pgrep` (procps) | `kpalive`: don't start a second copy |
+| `xdotool` | `kpalive`: minimize a restarted window on X11 |
+
+It uses your system's package manager, and if it can't install something it prints the exact command for your distro:
+
+| Distro family | Examples | Package manager |
+|---|---|---|
+| Debian | Debian, Ubuntu, Linux Mint, Pop!_OS, Zorin OS, elementary OS, MX Linux, Kali, Raspberry Pi OS | `apt` |
+| Fedora / Red Hat | Fedora, RHEL, Rocky, AlmaLinux, CentOS Stream, Oracle Linux, Amazon Linux, Nobara | `dnf` / `yum` |
+| Arch | Arch, Manjaro, EndeavourOS, Garuda, CachyOS | `pacman` |
+| openSUSE | Leap, Tumbleweed | `zypper` |
+| Alpine | Alpine | `apk` |
+| Void | Void | `xbps-install` |
+| Gentoo | Gentoo | `emerge` |
+| Solus | Solus | `eopkg` |
+| Immutable | Fedora Silverblue / Kinoite, Bazzite, openSUSE MicroOS | tells you the `rpm-ostree` command (needs a reboot) |
+| NixOS | NixOS | tells you what to add to `configuration.nix` |
+
+Two things no installer can add for you, so it only tells you: **systemd** (needed for `autorun i|af` and `kpalive`; checking files,
+`autorun in` and `autorun t` work without it) and a **terminal app** (only for the `t` option).
+The installer is plain POSIX `sh`, so it also runs on a minimal system where Bash isn't installed yet.
+
 ## Use
 
 ```bash
 vishcmd commands.txt
+```
+
+`vishcmd -v` shows the version, the copyright and the project link:
+
+```
+vishcmd 1.3.0
+  It is a one-step Linux install, Bash + systemd only. It checks a text file of shell commands before running them.
+  Copyright (C) 2026 Vishwesh Masurkar
+  See https://github.com/vishweshmasurkar/vishcmd for more information.
 ```
 
 Try the included example:
@@ -39,11 +80,14 @@ vishcmd example.txt
 - One command per line (as many lines as you like)
 - Blank lines and lines starting with `#` are ignored
 - Each command must fit on one line (use `;` or `&&` to chain)
+- **Every line runs on its own.** A lone `cd DIR` or `export X=1` does not carry over to the next line (vishcmd warns you).
+  Write `cd DIR && your-command` instead.
+- Files saved on Windows (CR+LF line endings) work too; vishcmd tells you how to clean the file.
 
 ### What gets checked
 
 - Shell syntax (unclosed quotes, broken pipes, etc.)
-- That the command actually exists on your system
+- That the command actually exists on your system — including the real command behind `sudo`, `nohup`, `env`, `time` …
 - For `getsyc` lines: the URL, the folder, and that `git` is installed (see below)
 - Whether a line **needs sudo** (see below)
 
@@ -185,6 +229,36 @@ vishcmd autorun --foreground i 1h t commands.txt   # a new window each run
 - Output of background jobs goes to a log file (the path is printed when you set the job up):
   `~/.local/state/vishcmd/` for user jobs, `/var/log/vishcmd/` for `sudo` jobs. Logs are not rotated.
 
+## kpalive — keep a program running
+
+```bash
+vishcmd kpalive qbittorrent
+```
+
+vishcmd does whatever it takes to keep the program running: **after a reboot, after sleep, and whenever it quits, crashes or is killed.**
+
+- It sets up a **systemd user job** that never gives up restarting the program (a few seconds after it stops).
+- **Desktop programs** (like `qbittorrent`) start when you log in to your desktop; the job waits for the desktop if it isn't up yet.
+  **Background programs** (like `qbittorrent-nox`) start at boot, even before you log in.
+  vishcmd guesses which kind it is from the program's desktop entry; override with `--gui` or `--headless`.
+- **Sleep and wake:** programs keep running through sleep. If one died meanwhile, it is restarted.
+- **If you close its window (click X):** the program quits, so vishcmd brings it straight back — **minimized** when the desktop
+  allows it (X11 with `xdotool`). On Wayland no program may minimize another program's window, so it comes back as a normal window.
+  For a real "close to the background", turn on the program's own *close to tray* option, or use the headless version
+  (`vishcmd kpalive qbittorrent-nox`), which has no window at all.
+- **Already running?** If you started it yourself, vishcmd waits, and takes over when you quit it. It never runs two copies.
+- **Not installed?** vishcmd does not install programs behind your back. It tells you the install command for your distro, e.g. `sudo apt install qbittorrent`.
+- **No sudo needed.** (Run with `sudo` and it still works for you, not for root.) Needs **systemd**; on a system without it vishcmd says so.
+
+```bash
+vishcmd kpalive qbittorrent-nox --webui-port=8081   # arguments after the program name go to the program
+vishcmd kpalive --list                              # your keep-alive jobs
+vishcmd kpalive --stop qbittorrent                  # stop keeping it alive (it can now be closed for real)
+```
+
+Options: `--gui` / `--headless` (force the kind), `--no-minimize` (let a restarted window appear normally).
+The log is at `~/.local/state/vishcmd/kpalive-vishcmd-NAME.service.log`.
+
 ## Options
 
 | Command                                          | What it does                                |
@@ -197,8 +271,11 @@ vishcmd autorun --foreground i 1h t commands.txt   # a new window each run
 | `vishcmd autorun --list`                         | List autorun jobs                           |
 | `vishcmd autorun --stop FILE`                    | Remove the job(s) for a file                |
 | `vishcmd autorun --foreground i\|af INTERVAL [t] FILE` | Same, in this terminal only          |
+| `vishcmd kpalive PROGRAM [ARGS]`                 | Keep a program running (reboot, sleep, crash) |
+| `vishcmd kpalive --list`                         | List keep-alive jobs                        |
+| `vishcmd kpalive --stop PROGRAM`                 | Stop keeping a program alive                |
 | `vishcmd -h`                                     | Show help                                   |
-| `vishcmd -v`                                     | Show version                                |
+| `vishcmd -v`                                     | Show version, copyright and project link    |
 
 ## Uninstall
 
@@ -225,6 +302,9 @@ Thank you to everyone who builds and maintains them.
 - [GNU sed](https://www.gnu.org/software/sed/) and [GNU grep](https://www.gnu.org/software/grep/) — text handling
 - [systemd](https://systemd.io/) — repeating jobs that survive a reboot (`systemctl`, `loginctl`)
 - [Git](https://git-scm.com/) — powers `getsyc`
+- [util-linux](https://github.com/util-linux/util-linux) — `setsid`, `runuser`
+- [procps-ng](https://gitlab.com/procps-ng/procps) — `pgrep`, used by `kpalive`
+- [xdotool](https://github.com/jordansissel/xdotool) — minimizes restarted windows on X11
 - [freedesktop.org XDG Autostart](https://specifications.freedesktop.org/autostart-spec/latest/) — run at desktop login
 
 **Terminal apps that `t` can open** (none are bundled; vishcmd uses whichever you have)
