@@ -29,7 +29,7 @@ Before installing, `install.sh` looks for everything vishcmd needs and **install
 
 | Tool | Needed for |
 |---|---|
-| Bash 4+, GNU coreutils, GNU sed, GNU grep | **required** — vishcmd itself (on Alpine the BusyBox versions are replaced by the GNU ones) |
+| Bash 4+, coreutils, sed, grep | **required** — vishcmd itself. The installer tests that they can do what vishcmd needs, so GNU coreutils **and** the Rust *uutils* coreutils (the default on Ubuntu 25.10+ and 26.04, so also Kubuntu) both pass; on Alpine the BusyBox versions are replaced |
 | `git` | `getsyc` lines |
 | `runuser` (util-linux) | `getsyc` under `sudo` |
 | `pgrep` (procps) | `kpalive`: don't start a second copy |
@@ -54,6 +54,11 @@ Two things no installer can add for you, so it only tells you: **systemd** (need
 `autorun in` and `autorun t` work without it) and a **terminal app** (only for the `t` option).
 The installer is plain POSIX `sh`, so it also runs on a minimal system where Bash isn't installed yet.
 
+If a tool is installed but really isn't good enough (for example an old uutils on Ubuntu), the installer says so and, on Ubuntu,
+prints the command to switch to GNU coreutils: `sudo apt install coreutils-from-gnu coreutils-from-uutils- --allow-remove-essential`.
+`./install.sh --no-deps` installs vishcmd anyway.
+vishcmd also works with `sudo-rs`, which replaced `sudo` on Ubuntu 25.10+.
+
 ## Use
 
 ```bash
@@ -63,7 +68,7 @@ vishcmd commands.txt
 `vishcmd -v` shows the version, the copyright and the project link:
 
 ```
-vishcmd 1.3.0
+vishcmd 1.3.1
   It is a one-step Linux install, Bash + systemd only. It checks a text file of shell commands before running them.
   Copyright (C) 2026 Vishwesh Masurkar
   See https://github.com/vishweshmasurkar/vishcmd for more information.
@@ -305,6 +310,7 @@ Thank you to everyone who builds and maintains them.
 - [util-linux](https://github.com/util-linux/util-linux) — `setsid`, `runuser`
 - [procps-ng](https://gitlab.com/procps-ng/procps) — `pgrep`, used by `kpalive`
 - [xdotool](https://github.com/jordansissel/xdotool) — minimizes restarted windows on X11
+- [uutils coreutils](https://github.com/uutils/coreutils) and [sudo-rs](https://github.com/trifectatechfoundation/sudo-rs) — the Rust replacements Ubuntu 25.10+ ships; vishcmd is tested to work with them
 - [freedesktop.org XDG Autostart](https://specifications.freedesktop.org/autostart-spec/latest/) — run at desktop login
 
 **Terminal apps that `t` can open** (none are bundled; vishcmd uses whichever you have)

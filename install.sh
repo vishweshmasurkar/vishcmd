@@ -77,19 +77,76 @@ pkg() {
 
 # ----------------------------------------------------------------------
 #  what is there?
+#  We test what vishcmd really uses, not the brand: GNU coreutils, uutils (the Rust
+#  rewrite that Ubuntu 25.10+ ships) and others all pass as long as they do the job.
 # ----------------------------------------------------------------------
 have()      { command -v "$1" >/dev/null 2>&1; }
 have_sbin() { have "$1" || [ -x "/usr/sbin/$1" ] || [ -x "/sbin/$1" ] || [ -x "/usr/local/sbin/$1" ]; }
-is_gnu()    { "$@" --version 2>/dev/null | grep -qi 'gnu'; }
 have_bash4() { have bash && bash -c '[ "${BASH_VERSINFO:-0}" -ge 4 ]' 2>/dev/null; }
 
-# fills REQ_MISSING (must have) and REC_MISSING (nice to have), as logical names
+# first line of "tool --version" (for messages)
+ver() {
+    v=$("$1" --version 2>&1 | head -n 1)
+    [ -n "$v" ] && printf '%s' "$v" || printf 'unknown version'
+}
+
+# gnu, uutils, or other (BusyBox ...)
+flavor() {
+    case "$("$1" --version 2>&1 | head -n 1)" in
+        *uutils*)      echo uutils ;;
+        *GNU*|*gnu*)   echo gnu ;;
+        *)             echo other ;;
+    esac
+}
+
+# does coreutils do everything vishcmd uses?  (date -d, stat -c, readlink -f, fractional sleep ...)
+coreutils_ok() {
+    [ "$(date -d '@1700000000' +%s 2>/dev/null)" = "1700000000" ] || return 1
+    t=$(date -d '+5 seconds' +%s 2>/dev/null) || return 1
+    case "$t" in ''|*[!0-9]*) return 1 ;; esac
+    date '+%F %T' >/dev/null 2>&1 || return 1
+    set -- $(stat -c '%s %U %a' / 2>/dev/null)
+    [ "$#" -eq 3 ] || return 1
+    [ "$(readlink -f / 2>/dev/null)" = "/" ] || return 1
+    sleep 0.1 2>/dev/null || return 1
+    [ "$(printf abcdefghij | cut -c1-3 2>/dev/null)" = "abc" ] || return 1
+    printf x | cksum >/dev/null 2>&1 || return 1
+    t=$(mktemp 2>/dev/null) || return 1
+    rm -f "$t"
+    ls -A / >/dev/null 2>&1 || return 1
+    return 0
+}
+
+sed_ok() {
+    f=$(mktemp 2>/dev/null) || return 1
+    printf 'aXb\nk=v\n' > "$f"
+    sed -i 's/X/-/' "$f" 2>/dev/null; r1=$?
+    a=$(sed -n 's/^k=//p' "$f" 2>/dev/null)
+    b=$(head -n 1 "$f")
+    rm -f "$f"
+    [ "$r1" -eq 0 ] && [ "$a" = "v" ] && [ "$b" = "a-b" ]
+}
+
+grep_ok() {
+    f=$(mktemp 2>/dev/null) || return 1
+    echo abc > "$f"
+    printf abc | grep -qiE 'A(B)C' 2>/dev/null \
+        && printf abc | grep -qsF b 2>/dev/null \
+        && [ "$(grep -lE 'a.c' "$f" 2>/dev/null)" = "$f" ]
+    r=$?
+    rm -f "$f"
+    return $r
+}
+
+# fills REQ_MISSING (must have, can be installed), REQ_BLOCKED (must have, but what is
+# installed is not good enough and installing the same package won't help) and
+# REC_MISSING (nice to have), as logical names
 check_deps() {
-    REQ_MISSING=""; REC_MISSING=""
-    have_bash4                    || REQ_MISSING="$REQ_MISSING bash"
-    { is_gnu date && is_gnu stat; } || REQ_MISSING="$REQ_MISSING coreutils"
-    is_gnu sed                    || REQ_MISSING="$REQ_MISSING sed"
-    is_gnu grep                   || REQ_MISSING="$REQ_MISSING grep"
+    REQ_MISSING=""; REQ_BLOCKED=""; REC_MISSING=""
+    have_bash4 || REQ_MISSING="$REQ_MISSING bash"
+    coreutils_ok || case "$(flavor date)" in other) REQ_MISSING="$REQ_MISSING coreutils" ;; *) REQ_BLOCKED="$REQ_BLOCKED coreutils" ;; esac
+    sed_ok       || case "$(flavor sed)"  in other) REQ_MISSING="$REQ_MISSING sed" ;;       *) REQ_BLOCKED="$REQ_BLOCKED sed" ;; esac
+    grep_ok      || case "$(flavor grep)" in other) REQ_MISSING="$REQ_MISSING grep" ;;      *) REQ_BLOCKED="$REQ_BLOCKED grep" ;; esac
     have git                      || REC_MISSING="$REC_MISSING git"
     have_sbin runuser             || REC_MISSING="$REC_MISSING util-linux"
     have pgrep                    || REC_MISSING="$REC_MISSING procps"
@@ -97,14 +154,14 @@ check_deps() {
 }
 
 report_deps() {
-    have_bash4                       && good "Bash 4 or newer" || bad "Bash 4 or newer          (required: runs vishcmd)"
-    { is_gnu date && is_gnu stat; }  && good "GNU coreutils"   || bad "GNU coreutils           (required: date, stat, readlink ...)"
-    is_gnu sed                       && good "GNU sed"         || bad "GNU sed                 (required)"
-    is_gnu grep                      && good "GNU grep"        || bad "GNU grep                (required)"
-    have git                         && good "git"             || warn "git                     (needed for getsyc lines)"
-    have_sbin runuser                && good "runuser (util-linux)" || warn "runuser (util-linux)   (getsyc under sudo)"
-    have pgrep                       && good "pgrep (procps)"  || warn "pgrep (procps)          (kpalive: don't start a second copy)"
-    have xdotool                     && good "xdotool"         || warn "xdotool                 (kpalive: minimize restarted windows on X11)"
+    if have_bash4; then good "Bash 4 or newer"; else bad "Bash 4 or newer          (required: runs vishcmd)"; fi
+    if coreutils_ok; then good "coreutils work: $(ver date)"; else bad "coreutils: 'date', 'stat' or 'readlink' lack something vishcmd needs ($(ver date))"; fi
+    if sed_ok;  then good "sed works: $(ver sed)";   else bad "sed: lacks something vishcmd needs ($(ver sed))"; fi
+    if grep_ok; then good "grep works: $(ver grep)"; else bad "grep: lacks something vishcmd needs ($(ver grep))"; fi
+    if have git;               then good "git";                  else warn "git                     (needed for getsyc lines)"; fi
+    if have_sbin runuser;      then good "runuser (util-linux)"; else warn "runuser (util-linux)   (getsyc under sudo)"; fi
+    if have pgrep;             then good "pgrep (procps)";       else warn "pgrep (procps)          (kpalive: don't start a second copy)"; fi
+    if have xdotool;           then good "xdotool";              else warn "xdotool                 (kpalive: minimize restarted windows on X11)"; fi
 
     # things no installer can add for you: information only
     if [ -d /run/systemd/system ]; then
@@ -121,6 +178,28 @@ report_deps() {
     else
         warn "no terminal app found (only needed for the 't' option, e.g. on a desktop)"
     fi
+}
+
+# a tool is installed but is not good enough, and installing it again would change nothing
+explain_blocked() {
+    for t in $REQ_BLOCKED; do
+        case "$t" in coreutils) tool=date ;; *) tool=$t ;; esac
+        bad "$t: the installed one ($(ver "$tool")) is missing a feature vishcmd needs."
+    done
+    case " $REQ_BLOCKED " in
+        *" coreutils "*)
+            if [ "$PM" = "apt" ] && apt-cache show coreutils-from-gnu >/dev/null 2>&1; then
+                echo "   Ubuntu lets you switch to GNU coreutils (apt asks you to confirm):"
+                echo "      sudo apt install coreutils-from-gnu coreutils-from-uutils- --allow-remove-essential"
+            else
+                echo "   Install the GNU version of coreutils from your distribution, then run ./install.sh again."
+            fi
+            ;;
+        *)
+            echo "   Install the GNU version of:$REQ_BLOCKED, then run ./install.sh again."
+            ;;
+    esac
+    echo "   Or run  ./install.sh --no-deps  to install vishcmd anyway."
 }
 
 # ----------------------------------------------------------------------
@@ -202,6 +281,10 @@ ensure_deps() {
     echo
 
     ALL_MISSING="$REQ_MISSING$REC_MISSING"
+    if [ -z "$ALL_MISSING" ] && [ -n "$REQ_BLOCKED" ]; then
+        explain_blocked
+        exit 1
+    fi
     if [ -z "$ALL_MISSING" ]; then
         good "Everything vishcmd needs is already installed."
         echo
@@ -244,6 +327,10 @@ ensure_deps() {
 
     # look again
     check_deps
+    if [ -n "$REQ_BLOCKED" ]; then
+        explain_blocked
+        exit 1
+    fi
     if [ -n "$REQ_MISSING" ]; then
         bad "vishcmd can't work without:$REQ_MISSING"
         PKGS=""
@@ -289,11 +376,15 @@ case ":$PATH:" in
             warn "Your shell is fish. Add the folder with:  fish_add_path $DEST"
         else
             LINE="export PATH=\"$DEST:\$PATH\""
-            if ! grep -qsF "$LINE" "$RC"; then
-                echo "$LINE" >> "$RC"
+            if grep -qsF "$LINE" "$RC"; then
+                echo "   $DEST is already set up in $RC. Restart your terminal so the command is found."
+            elif ( echo "$LINE" >> "$RC" ) 2>/dev/null; then
                 good "Added $DEST to your PATH in $RC"
+                echo "   Restart your terminal (or run: . $RC) so the command is found."
+            else
+                warn "Could not write to $RC, so $DEST is not on your PATH yet. Add this line to your shell's startup file:"
+                echo "   $LINE"
             fi
-            echo "   Restart your terminal (or run: . $RC) so the command is found."
         fi
         ;;
 esac

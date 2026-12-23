@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # vishcmd - check a text file of commands, then run them.
 
-VERSION="1.3.0"
+VERSION="1.3.1"
 
 # Colors only when printing to a terminal (keeps log files clean)
 if [[ -t 1 ]]; then
@@ -551,6 +551,11 @@ bad_word() {
     echo "      Then the file name.   Example: vishcmd autorun i 1h commands.txt"
 }
 
+# does "date" do what the interval jobs need?  (GNU and uutils do; BusyBox does not)
+date_ok() {
+    [[ "$(date -d '@1700000000' +%s 2>/dev/null)" == "1700000000" && -n "$(date -d '+5 seconds' +%s 2>/dev/null)" ]]
+}
+
 # sleep until an epoch time, checking the clock often (survives suspend and clock changes)
 wait_until() {
     local due="$1" now left
@@ -658,20 +663,21 @@ launch_terminal() {
 # re-run this very command as the person who typed sudo (their desktop, their files)
 # usage: as_real_user [--login-path] ARGS...
 as_real_user() {
-    local uid rt loginpath=0
+    local uid rt home loginpath=0
     [[ "${1:-}" == "--login-path" ]] && { loginpath=1; shift; }
     uid=$(id -u "$SUDO_USER")
     rt="/run/user/$uid"
+    home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
     if (( loginpath )); then
         # a login shell gives the user's own PATH (~/.local/bin and friends)
-        exec sudo -u "$SUDO_USER" -H env \
-            "XDG_RUNTIME_DIR=$rt" "DBUS_SESSION_BUS_ADDRESS=unix:path=$rt/bus" \
+        exec sudo -u "$SUDO_USER" env \
+            "HOME=${home:-/}" "XDG_RUNTIME_DIR=$rt" "DBUS_SESSION_BUS_ADDRESS=unix:path=$rt/bus" \
             ${DISPLAY:+"DISPLAY=$DISPLAY"} ${WAYLAND_DISPLAY:+"WAYLAND_DISPLAY=$WAYLAND_DISPLAY"} \
             ${XAUTHORITY:+"XAUTHORITY=$XAUTHORITY"} \
             bash -lc 'exec "$@"' _ "$(readlink -f -- "$0")" "$@"
     fi
-    exec sudo -u "$SUDO_USER" -H env \
-        "XDG_RUNTIME_DIR=$rt" "DBUS_SESSION_BUS_ADDRESS=unix:path=$rt/bus" \
+    exec sudo -u "$SUDO_USER" env \
+        "HOME=${home:-/}" "XDG_RUNTIME_DIR=$rt" "DBUS_SESSION_BUS_ADDRESS=unix:path=$rt/bus" \
         ${DISPLAY:+"DISPLAY=$DISPLAY"} ${WAYLAND_DISPLAY:+"WAYLAND_DISPLAY=$WAYLAND_DISPLAY"} \
         ${XAUTHORITY:+"XAUTHORITY=$XAUTHORITY"} \
         "$(readlink -f -- "$0")" "$@"
@@ -1403,6 +1409,12 @@ autorun_cmd() {
         fi
         autorun_login_install "$file" "$term"
     elif [[ -n "$kind" ]]; then
+        if ! date_ok; then
+            pm_cmds coreutils
+            echo "$BAD  The 'date' on this system can't do date arithmetic (date -d '+5 seconds'), which 'i' and 'af' need."
+            echo "      Install GNU coreutils:  $PM_INSTALL"
+            return 1
+        fi
         if (( foreground )); then
             if [[ "$kind" == "after" ]]; then
                 after_foreground "$interval" "$file" "$term"

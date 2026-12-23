@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.1
+- Fix: the installer refused Ubuntu 25.10 / 26.04 (including Kubuntu) with "vishcmd can't work without: coreutils".
+  Those systems ship the Rust *uutils* coreutils, and the installer demanded the GNU label (which reinstalling `coreutils` can never provide).
+  It now tests what vishcmd really uses (`date -d`, `stat -c`, `readlink -f` ...), so GNU and uutils both pass.
+  If a tool really isn't good enough, it says so and (on Ubuntu) prints the exact command to switch to GNU coreutils.
+- Fix: the installer printed "Added ... to your PATH" even when it could not write to `~/.bashrc`; it now warns and shows the line to add.
+- Fix: `sudo -H` is no longer used (not every sudo, such as sudo-rs, is guaranteed to have it); `HOME` is passed explicitly instead.
+- Improve: `autorun i|af` explain clearly when `date` can't do date arithmetic (BusyBox), with the install command.
+- Verified against uutils coreutils 0.10.0 (the version in Ubuntu 26.04 updates): every command vishcmd uses behaves like GNU's,
+  and job names are identical, so jobs survive switching between GNU and uutils.
+
 ## 1.3.0
 - New: `vishcmd kpalive PROGRAM [ARGS]` keeps a program running after a reboot, after sleep, and whenever it quits,
   crashes or is killed (a systemd user job that never gives up). Desktop programs start at desktop login, background
